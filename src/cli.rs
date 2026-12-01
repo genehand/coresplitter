@@ -106,6 +106,19 @@ pub struct Cli {
     )]
     pub drain_offline: bool,
 
+    /// Serve GET_CONTACTS from the contact list cached in SQLite.
+    ///
+    /// On by default: the contact table keeps the whole book (frames
+    /// verbatim, refreshed from the radio when it reports a change), so a
+    /// client that syncs repeatedly costs no radio traffic and a repeater
+    /// with hundreds of contacts is dumped once.
+    #[arg(
+        long = "no-contact-cache",
+        action = clap::ArgAction::SetFalse,
+        env = "CORESPLITTER_CACHE_CONTACTS"
+    )]
+    pub cache_contacts: bool,
+
     /// Days to keep stored messages (0 = forever)
     #[arg(
         long,
@@ -215,6 +228,7 @@ impl Cli {
             event_log_json: self.json,
             record_radio_rx: self.record_radio_rx,
             drain_offline: self.drain_offline,
+            cache_contacts: self.cache_contacts,
             retention: Retention {
                 messages_days: self.messages_retention_days,
                 raw_rx_days: self.raw_rx_retention_days,
@@ -247,6 +261,20 @@ mod tests {
         unsafe { std::env::set_var("CORESPLITTER_DRAIN_OFFLINE", "true") };
         assert!(parse(&["coresplitter"]));
         unsafe { std::env::remove_var("CORESPLITTER_DRAIN_OFFLINE") };
+    }
+
+    #[test]
+    fn contact_cache_is_on_unless_disabled() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap().cache_contacts;
+        // SAFETY: the only test touching this variable.
+        unsafe { std::env::remove_var("CORESPLITTER_CACHE_CONTACTS") };
+        assert!(parse(&["coresplitter"]));
+        assert!(!parse(&["coresplitter", "--no-contact-cache"]));
+        unsafe { std::env::set_var("CORESPLITTER_CACHE_CONTACTS", "false") };
+        assert!(!parse(&["coresplitter"]));
+        unsafe { std::env::set_var("CORESPLITTER_CACHE_CONTACTS", "true") };
+        assert!(parse(&["coresplitter"]));
+        unsafe { std::env::remove_var("CORESPLITTER_CACHE_CONTACTS") };
     }
 }
 

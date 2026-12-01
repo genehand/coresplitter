@@ -62,6 +62,11 @@ which does the same for Meshtastic.
    DEVICE_INFO, GET_CONTACTS, GET_CHANNEL); the rest, battery included, are
    serialized through a FIFO queue and forwarded one at a time to the
    radio. The radio's reply is routed back to the originating client.
+   The contact cache can be turned off with `--no-contact-cache`
+   (`CORESPLITTER_CACHE_CONTACTS=false`): every GET_CONTACTS is then
+   forwarded with the client's own `since` watermark, so the client always
+   sees the radio's live answer and the proxy keeps no second copy of the
+   book.
    A request the radio leaves unanswered for 15 seconds gets ERROR; if
    its reply turns up later it is dropped, so it never reaches the next
    request as if it were its answer.
@@ -213,6 +218,7 @@ cargo run --release --features ble -- \
 | `CORESPLITTER_LOG_JSON` | Enable JSON event logging |
 | `CORESPLITTER_RECORD_RADIO_RX` | Record all raw radio RX to database |
 | `CORESPLITTER_DRAIN_OFFLINE` | Fetch the radio's messages while no client is connected (default: true) |
+| `CORESPLITTER_CACHE_CONTACTS` | Serve GET_CONTACTS from the SQLite contact cache (default: true) |
 | `CORESPLITTER_MESSAGES_RETENTION_DAYS` | Days to keep stored messages, 0 = forever (default: 0) |
 | `CORESPLITTER_RAW_RX_RETENTION_DAYS` | Days to keep raw_rx recordings, 0 = forever (default: 7) |
 | `CORESPLITTER_CLIENTS_RETENTION_DAYS` | Days a client may stay away before it is forgotten, 0 = never (default: 180) |
