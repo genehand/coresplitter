@@ -139,8 +139,11 @@ class FakeRadio:
 
 
 radio = FakeRadio()
-# The panel's port, when the proxy is built with it.
+# The panel's port, when the proxy is built with it, and the flags that give
+# the proxy that port. Every proxy the suite starts gets them, the scratch
+# ones included.
 PANEL_PORT = None
+PANEL_ARGS = ()
 
 
 async def _injected(c, text, direct=False):
@@ -1450,13 +1453,213 @@ async def test_same_app_two_ports(proxy_port, proxy_port2):
         fail(f"missed message per port (port1, port2): {got}")
 
 
+# --- This fork's own flags ---
+#
+# --no-contact-cache and --client-idle-timeout have no counterpart upstream,
+# so each needs a proxy started with its own arguments. The fake serves one
+# client at a time, so the shared proxy is stopped first. These run last and
+# the final one leaves its proxy behind for the harness to clean up.
+
+
+async def _restart_proxy(tag, extra_args=()):
+    """Give the next test its own proxy, on a fresh data directory."""
+    await stop_proxy()
+    data_dir = tempfile.mkdtemp(prefix=f"coresplitter-{tag}-")
+    log.info("  scratch proxy: %s (data dir %s)", " ".join(extra_args) or "default", data_dir)
+    return await start_proxy(extra_args, data_dir=data_dir)
+
+
+async def test_contact_cache_off():
+    log.info("--- Test 25: --no-contact-cache forwards every GET_CONTACTS ---")
+    # Everything before this line was the shared proxy; only what follows
+    # belongs to the scratch one.
+    mark = max((e["n"] for e in radio.events("connected,closed,received,answered")), default=0)
+    if not await _restart_proxy("nocache", ("--no-contact-cache",)):
+        fail("scratch proxy with --no-contact-cache did not start")
+        return
+
+    # The proxy's own sync is channels only; the contact book belongs to the
+    # client, which carries its own `since` watermark.
+    await asyncio.sleep(1.0)
+    startup = [e for e in radio.events("received")
+               if e["n"] > mark
+               and e.get("message", {}).get("code") == "CMD_GET_CONTACTS"]
+    if not startup:
+        ok("with the cache off, the proxy asks for no contacts at startup")
+    else:
+        fail(f"with the cache off the proxy still asked {len(startup)} time(s) at startup")
+
+    c = await connect_client(port=proxy_port)
+    if not await c.appstart():
+        fail("SELF_INFO failed")
+        await c.close()
+        return
+
+    async def ask(since):
+        await c.send(b"\x04" + struct.pack("<I", since))
+        start, frames = None, 0
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 10:
+            p = await c.recv(2)
+            if p is None:
+                return None
+            if len(p) == 0:
+                continue
+            if p[0] == 0x02:
+                start = p
+            elif p[0] == 0x03:
+                frames += 1
+            elif p[0] == 0x04:
+                return start, frames
+        return None
+
+    before_asks = max((e["n"] for e in radio.events("connected,closed,received,answered")), default=0)
+    first = await ask(0)
+    since = 1_700_000_100
+    second = await ask(since)
+    if not first or not second:
+        fail(f"GET_CONTACTS failed: first={first} second={second}")
+        await c.close()
+        return
+    ok(f"a full request streamed {first[1]} contacts")
+
+    asked = [e for e in radio.events("received")
+             if e.get("message", {}).get("code") == "CMD_GET_CONTACTS"
+             and e["n"] > before_asks]
+    if len(asked) == 2:
+        ok("both requests reached the radio: nothing is answered from a stored copy")
+    else:
+        fail(f"{len(asked)}/2 requests reached the radio; contacts are being cached")
+
+    # `raw` is the payload in hex: code first, then the `since` little-endian.
+    want = struct.pack("<I", since).hex()
+    got = [e["raw"][2:10] for e in asked]
+    if got and got[-1] == want:
+        ok(f"the client's since ({since}) reached the radio unchanged")
+    else:
+        fail(f"the radio saw since={got} (hex), expected {want}")
+
+    await c.close()
+
+
+async def test_idle_client_reaped():
+    log.info("--- Test 26: --client-idle-timeout closes a silent client ---")
+    if not await _restart_proxy("idle", ("--client-idle-timeout", "1")):
+        fail("scratch proxy with --client-idle-timeout did not start")
+        return
+
+    # A companion client polls battery every 120 s, so one that says nothing
+    # at all is gone even though its OS never sent a FIN.
+    silent = await connect_client(port=proxy_port)
+    if not await silent.appstart("silent-app"):
+        fail("SELF_INFO failed")
+        await silent.close()
+        return
+    t0 = time.monotonic()
+    closed = False
+    while time.monotonic() - t0 < 8:
+        if await silent.recv(0.5) is None:
+            closed = True
+            break
+    took = time.monotonic() - t0
+    if closed:
+        ok(f"a client that sent nothing was closed after {took:.1f} s")
+    else:
+        fail("the silent client was never reaped")
+    await silent.close()
+
+    # One that keeps talking survives the same window.
+    talker = await connect_client(port=proxy_port)
+    if not await talker.appstart("talker-app"):
+        fail("SELF_INFO failed")
+        await talker.close()
+        return
+    survived = True
+    for _ in range(4):
+        await asyncio.sleep(0.6)
+        await talker.send(b"\x16\x03")  # DEVICE_QUERY: answered from the cache
+        p = await talker.recv(2)
+        if p is None:
+            survived = False
+            break
+    if survived:
+        ok("a client that keeps sending survives the idle window")
+    else:
+        fail("a client that kept sending was reaped anyway")
+    await talker.close()
+
+
 # --- Harness ---
 
 proxy_port = None
+proxy_port2 = None
 proxy_proc = None
 
+PROXY_BIN = os.path.join(
+    os.path.dirname(__file__), "..", "target", "debug", "coresplitter"
+)
+
+
+def _pipe_reader(stream, prefix):
+    async def read():
+        while True:
+            line = await stream.readline()
+            if not line:
+                break
+            log.info("%s %s", prefix, line.decode("utf-8", "replace").rstrip())
+
+    return asyncio.create_task(read())
+
+
+async def stop_proxy():
+    global proxy_proc
+    if proxy_proc is None:
+        return
+    proxy_proc.terminate()
+    try:
+        await asyncio.wait_for(proxy_proc.wait(), timeout=5)
+    except asyncio.TimeoutError:
+        proxy_proc.kill()
+        await proxy_proc.wait()
+    proxy_proc = None
+
+
+async def start_proxy(extra_args=(), data_dir=None):
+    """Start the proxy on the suite's frontend ports.
+
+    `extra_args` is how the fork-only flags get their own proxy: the fake
+    serves one client at a time, so the shared one has to be stopped first
+    (see `stop_proxy`). A fresh `data_dir` keeps a previous run's warm
+    caches out of the result. `PANEL_ARGS` rides along either way, so a
+    panel build is exercised by every case and not just the shared proxy.
+    """
+    global proxy_proc
+    if data_dir is None:
+        data_dir = tempfile.mkdtemp(prefix="coresplitter-scratch-")
+    proxy_proc = await asyncio.create_subprocess_exec(
+        PROXY_BIN,
+        "--tcp-backend-host", "127.0.0.1",
+        "--tcp-backend-port", str(radio.port),
+        "--tcp-frontend-port", f"{proxy_port},{proxy_port2}",
+        "--data-dir", data_dir,
+        "--log-level", "info",
+        *PANEL_ARGS,
+        *extra_args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    log.info("Proxy started (PID=%d, args=%s)", proxy_proc.pid, " ".join(extra_args) or "default")
+    _pipe_reader(proxy_proc.stdout, "[proxy:out]")
+    _pipe_reader(proxy_proc.stderr, "[proxy:err]")
+    if not await wait_for_port(proxy_port):
+        log.error("Proxy did not answer on port %d", proxy_port)
+        return False
+    log.info("Proxy ready on port %d", proxy_port)
+    return True
+
+
 async def main():
-    global PASS, FAIL, proxy_proc, proxy_port
+    global PASS, FAIL, proxy_proc, proxy_port, proxy_port2
 
     DATA_DIR = f"/tmp/cs_test_proxy/{os.getpid()}"
     subprocess.run(["rm", "-rf", DATA_DIR], check=False)
@@ -1473,44 +1676,16 @@ async def main():
     proxy_port = await find_free_port()
     proxy_port2 = await find_free_port()
 
-    proxy_bin = os.path.join(
-        os.path.dirname(__file__), "..", "target", "debug", "coresplitter"
-    )
-    # Built with `--features panel`, it gets a port of its own for it.
-    help_text = subprocess.run([proxy_bin, "--help"], capture_output=True, text=True).stdout
-    global PANEL_PORT
+    # Built with `--features panel`, the proxy gets a port of its own for it.
+    global PANEL_PORT, PANEL_ARGS
+    help_text = subprocess.run([PROXY_BIN, "--help"], capture_output=True, text=True).stdout
     if "--panel-listen" in help_text:
         PANEL_PORT = await find_free_port()
-    panel_args = ["--panel-listen", f"127.0.0.1:{PANEL_PORT}"] if PANEL_PORT else []
-    proxy_proc = await asyncio.create_subprocess_exec(
-        proxy_bin,
-        "--tcp-backend-host", "127.0.0.1",
-        "--tcp-backend-port", str(radio.port),
-        "--tcp-frontend-port", f"{proxy_port},{proxy_port2}",
-        "--data-dir", DATA_DIR,
-        "--log-level", "info",
-        *panel_args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        PANEL_ARGS = ("--panel-listen", f"127.0.0.1:{PANEL_PORT}")
 
-    )
-    log.info("Proxy started (PID=%d)", proxy_proc.pid)
-
-    async def _pipe_reader(stream, prefix):
-        while True:
-            line = await stream.readline()
-            if not line:
-                break
-            log.info("%s %s", prefix, line.decode("utf-8", "replace").rstrip())
-    asyncio.create_task(_pipe_reader(proxy_proc.stdout, "[proxy:out]"))
-    asyncio.create_task(_pipe_reader(proxy_proc.stderr, "[proxy:err]"))
-
-    ok = await wait_for_port(proxy_port)
-    if not ok:
-        log.error("Proxy no responde en puerto %d", proxy_port)
+    if not await start_proxy(data_dir=DATA_DIR):
         await radio.stop()
         return
-    log.info("Proxy ready on port %d", proxy_port)
 
     await test_multi_client(proxy_port)
     await test_set_channel(proxy_port)
@@ -1536,6 +1711,11 @@ async def main():
     await test_reconnect_tcp(proxy_port)
     await test_radio_reboot(proxy_port)
     await test_request_jumps_sync(proxy_port)
+
+    # Last: each stops the shared proxy to start its own (the fake serves one
+    # client at a time), so nothing may follow them.
+    await test_contact_cache_off()
+    await test_idle_client_reaped()
 
     total = PASS + FAIL
     log.info("=" * 40)

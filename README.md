@@ -412,9 +412,10 @@ FAKE_MESHCORE=/path/to/fake-meshcore python3 tools/test_proxy.py
 ```
 
 All tests run sequentially against one proxy and one fake radio, spawned
-for the run and cleaned up after it.
+for the run and cleaned up after it. The script has no way to select a
+single test: it always runs the whole list.
 
-### Current tests (24 cases, 45 assertions)
+### Current tests (26 cases, 51 assertions)
 
 | # | Test | Description |
 |---|------|-------------|
@@ -442,6 +443,11 @@ for the run and cleaned up after it.
 | 22 | Request jumps the sync | With the radio slow on GET_CHANNEL, a request sent while the proxy resyncs after reconnecting is answered at once instead of waiting behind the 40 channel reads |
 | 23 | Message layout per version | A v1 and a v3 client get the same message in their own layout (0x07/0x08 vs 0x10/0x11); their DEVICE_QUERY never reaches the radio |
 | 24 | Radio reboot | An app's CMD_REBOOT ("reboot" after the byte), then the panel's, reboot the fake radio: the app gets no answer, its connection closes, and the proxy comes back with the radio (the panel's only in panel builds; skipped with a fake that does not reboot) |
+| 25 | Contact cache off | With `--no-contact-cache` the proxy asks for no contacts at startup, both of a client's requests reach the radio, and its `since` arrives unchanged |
+| 26 | Silent client closed | With `--client-idle-timeout 1` a client that sends nothing is closed within the window, and one that keeps polling is not |
+
+The last two cover flags that exist only in this fork; each starts its own
+proxy, so they run last.
 
 ### Fake radio
 
