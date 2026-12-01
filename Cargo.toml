@@ -7,7 +7,6 @@ license = "GPL-3.0"
 readme = "README.md"
 repository = "https://github.com/ogarcia/coresplitter"
 documentation = "https://github.com/ogarcia/coresplitter"
-homepage = "https://github.com/ogarcia/coresplitter"
 description = """
 MeshCore client multiplexer with cache: fans out a single physical radio
 (serial/BLE/TCP) to multiple concurrent companion-protocol clients and
