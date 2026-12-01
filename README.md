@@ -115,6 +115,15 @@ which does the same for Meshtastic.
    connection. **If an app shows a duplicate right after reconnecting,
    this is the likely cause**: the copy arrived after the app's last
    command, and the proxy could not tell whether it was read.
+
+   A companion client polls (battery every 120 s, message sync on demand),
+   so a connection that has sent nothing for `--client-idle-timeout`
+   (`CORESPLITTER_CLIENT_IDLE_TIMEOUT`, 600 s by default) is closed: it is
+   gone, not quiet. The case this exists for is the same suspended phone
+   with a half-open socket, which would otherwise stay "connected" and keep
+   its cursor advancing for a client that is no longer reading. `0`
+   disables the sweep. Only reads are timed -- a client is idle when it
+   stops sending, not when it stops receiving.
 8. Nobody connected: the radio only keeps 16 incoming messages until a
    client fetches them, and when full it starts dropping them. While no
    client is connected the proxy fetches them itself, on every
@@ -218,6 +227,7 @@ cargo run --release --features ble -- \
 | `CORESPLITTER_LOG_JSON` | Enable JSON event logging |
 | `CORESPLITTER_RECORD_RADIO_RX` | Record all raw radio RX to database |
 | `CORESPLITTER_DRAIN_OFFLINE` | Fetch the radio's messages while no client is connected (default: true) |
+| `CORESPLITTER_CLIENT_IDLE_TIMEOUT` | Close a client that has sent nothing for this many seconds, 0 = never (default: 600) |
 | `CORESPLITTER_CACHE_CONTACTS` | Serve GET_CONTACTS from the SQLite contact cache (default: true) |
 | `CORESPLITTER_MESSAGES_RETENTION_DAYS` | Days to keep stored messages, 0 = forever (default: 0) |
 | `CORESPLITTER_RAW_RX_RETENTION_DAYS` | Days to keep raw_rx recordings, 0 = forever (default: 7) |

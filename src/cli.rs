@@ -94,6 +94,17 @@ pub struct Cli {
     #[arg(long, env = "CORESPLITTER_LOG_JSON")]
     pub json: bool,
 
+    /// Close a client connection that has sent nothing for this many seconds.
+    ///
+    /// A companion client talks just to keep the link honest: it polls
+    /// battery every 120 s and message sync whenever the UI asks. Silence for
+    /// far longer than that means the client is gone, not quiet -- most often
+    /// a suspended phone whose OS never sent a FIN, so the frontend would
+    /// otherwise keep serving a half-open socket and every reconnect would
+    /// stack another "live" client on the same identity. 0 disables the sweep.
+    #[arg(long, default_value_t = 600, env = "CORESPLITTER_CLIENT_IDLE_TIMEOUT")]
+    pub client_idle_timeout: u64,
+
     /// Record all raw radio RX payloads into the raw_rx database table
     #[arg(long, env = "CORESPLITTER_RECORD_RADIO_RX")]
     pub record_radio_rx: bool,
@@ -228,6 +239,7 @@ impl Cli {
             event_log_json: self.json,
             record_radio_rx: self.record_radio_rx,
             drain_offline: self.drain_offline,
+            client_idle_timeout: std::time::Duration::from_secs(self.client_idle_timeout),
             cache_contacts: self.cache_contacts,
             retention: Retention {
                 messages_days: self.messages_retention_days,
@@ -248,6 +260,7 @@ impl Cli {
 mod tests {
     use super::*;
     use clap::Parser;
+    use std::time::Duration;
 
     #[test]
     fn drain_offline_is_on_unless_disabled() {
@@ -275,6 +288,22 @@ mod tests {
         unsafe { std::env::set_var("CORESPLITTER_CACHE_CONTACTS", "true") };
         assert!(parse(&["coresplitter"]));
         unsafe { std::env::remove_var("CORESPLITTER_CACHE_CONTACTS") };
+    }
+
+    #[test]
+    fn idle_timeout_defaults_and_zero_disables_the_sweep() {
+        let cli = |args: &[&str]| Cli::try_parse_from(args).unwrap();
+        // SAFETY: the only test touching this variable.
+        unsafe { std::env::remove_var("CORESPLITTER_CLIENT_IDLE_TIMEOUT") };
+        assert_eq!(cli(&["coresplitter"]).client_idle_timeout, 600);
+        // A zero idle timeout disables the sweep, so it must survive as zero.
+        let off = cli(&["coresplitter", "--client-idle-timeout", "0"]);
+        assert!(off.into_config().client_idle_timeout.is_zero());
+        let tuned = cli(&["coresplitter", "--client-idle-timeout", "30"]);
+        assert_eq!(
+            tuned.into_config().client_idle_timeout,
+            Duration::from_secs(30)
+        );
     }
 }
 

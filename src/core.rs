@@ -525,6 +525,9 @@ pub struct CoreConfig {
     /// Fetch the radio's message queue while no client is connected. See
     /// `drain_if_unattended`.
     pub drain_offline: bool,
+    /// Close a client that has sent nothing for this long; zero disables it.
+    /// See `frontend::tcp::handle_client`.
+    pub client_idle_timeout: Duration,
     /// Serve GET_CONTACTS from the contact list cached in SQLite. See
     /// `cache_contacts`.
     pub cache_contacts: bool,
@@ -1058,6 +1061,7 @@ impl Core {
             self.radio_up_tx.subscribe(),
             shutdown_rx,
             self.events.clone(),
+            self.config.client_idle_timeout,
         );
         tokio::spawn(async move {
             if let Err(e) = frontend.run().await {
